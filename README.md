@@ -43,10 +43,10 @@ A full-stack custom T-shirt marketplace and browser design studio built for Bang
 | Layer              | Technologies                                                                                                                             |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | **Frontend**       | Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS 4, daisyUI 5, TanStack React Query v5, React Hook Form, Zod v4, Lucide Icons |
-| **Backend**        | Express 4, TypeScript (ESM / NodeNext), Mongoose 8, MongoDB 6, Pino logger, Multer, Helmet, Zod v4                                       |
+| **Backend**        | Express 5, TypeScript 7 (ESM / NodeNext), Native MongoDB Driver 7, Pino 10, Multer 2.5, Helmet 9, Zod v4                                 |
 | **Authentication** | Better Auth (`better-auth`, `@better-auth/mongo-adapter`, `username` plugin, Google OAuth)                                               |
 | **Media Storage**  | Cloudinary (production) / local `server/uploads` (development fallback)                                                                  |
-| **Testing**        | Vitest, Supertest                                                                                                                        |
+| **Testing**        | Vitest 5, Supertest 7                                                                                                                    |
 | **Deployment**     | Vercel (two projects from one monorepo: `server` + `client`) & MongoDB Atlas                                                             |
 
 ---
@@ -64,20 +64,20 @@ printcraft/
 │       ├── hooks/              # Better Auth provider (useAuth), cart, meta, debounce hooks
 │       ├── lib/                # Better Auth React client, API helper, formatting & Zod schemas
 │       └── middleware.ts       # Edge optimistic route guard for protected dashboards
-├── server/                     # Express 4 + TypeScript REST API
+├── server/                     # Express 5 + TypeScript 7 REST API (native MongoDB 7, no Mongoose)
 │   ├── api/index.ts            # Vercel serverless entry point
 │   ├── vercel.json             # Rewrites all routes to /api
 │   ├── src/
 │   │   ├── config/env.ts       # Zod-validated environment configuration
-│   │   ├── db/connection.ts    # Cached serverless-friendly MongoDB connection
+│   │   ├── db/                 # connection.ts, collections.ts, indexes.ts, transaction.ts
 │   │   ├── lib/auth.ts         # Better Auth instance, plugins, and lifecycle hooks
 │   │   ├── middlewares/        # Auth, RBAC, CSRF guard, rate limiting, NoSQL sanitizer, error handler
-│   │   ├── models/             # Mongoose schemas (User, Product, Design, Cart, Order, Rating, Report)
+│   │   ├── models/             # Pure TypeScript document interfaces (User, Product, Design, Cart, Order, Rating, Report)
 │   │   ├── routes/             # REST endpoints
-│   │   ├── controllers/        # HTTP handlers
+│   │   ├── controllers/        # Express 5 async HTTP handlers
 │   │   ├── services/           # Business logic, pricing, Cloudinary/local storage
 │   │   └── scripts/            # seed-admin.ts, sync-indexes.ts
-│   └── tests/                  # Vitest + Supertest unit, HTTP, and E2E suites
+│   └── tests/                  # Vitest 5 + Supertest 7 unit, HTTP, and E2E suites
 └── README.md
 ```
 
@@ -214,7 +214,7 @@ npm run typecheck   # TypeScript type check
 npm run build       # Compile TypeScript to dist/
 npm test            # Run unit & HTTP tests (Vitest + Supertest)
 npm run seed:admin  # Create/sync admin user in MongoDB
-npm run db:indexes  # Sync Mongoose indexes
+npm run db:indexes  # Ensure MongoDB indexes
 ```
 
 ### Frontend (`client/`)
