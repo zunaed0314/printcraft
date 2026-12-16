@@ -1,12 +1,12 @@
-'use client';
-import { ShoppingBag } from 'lucide-react';
-import Link from 'next/link';
-import { useState } from 'react';
-import { Modal } from '@/components/ui/Modal';
-import { useAuth } from '@/hooks/useAuth';
-import { useCartMutations } from '@/hooks/useCart';
-import { cssColor, formatMoney } from '@/lib/format';
-import type { Product } from '@/lib/types';
+"use client";
+import { ShoppingBag } from "lucide-react";
+import Link from "next/link";
+import { useState } from "react";
+import { Modal } from "@/components/ui/Modal";
+import { useAuth } from "@/hooks/useAuth";
+import { useCartMutations } from "@/hooks/useCart";
+import { cssColor, formatMoney } from "@/lib/format";
+import type { Product } from "@/lib/types";
 
 export function ColorDots({ colors }: { colors: string[] }) {
   return (
@@ -16,7 +16,7 @@ export function ColorDots({ colors }: { colors: string[] }) {
           key={c}
           title={c}
           className="size-3.5 rounded-full border border-base-content/20"
-          style={{ backgroundColor: cssColor(c) ?? 'transparent' }}
+          style={{ backgroundColor: cssColor(c) ?? "transparent" }}
         />
       ))}
     </div>
@@ -27,20 +27,20 @@ export function ProductCard({ product }: { product: Product }) {
   const { user } = useAuth();
   const { add } = useCartMutations();
   const [open, setOpen] = useState(false);
-  const [size, setSize] = useState(product.sizes[0] ?? '');
-  const [color, setColor] = useState(product.colors[0] ?? '');
+  const [size, setSize] = useState(product.sizes[0] ?? "");
+  const [color, setColor] = useState(product.colors[0] ?? "");
   const [quantity, setQuantity] = useState(1);
 
   return (
     <article className="group flex flex-col overflow-hidden rounded-box border border-base-300 bg-base-100 transition hover:border-base-content/30">
-      <div className="aspect-[4/5] overflow-hidden bg-[#ECE8DF]">
+      <div className="aspect-square overflow-hidden bg-[#ECE8DF] p-3">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           src={product.image.url}
           alt={product.name}
           loading="lazy"
           decoding="async"
-          className="size-full object-cover transition duration-300 group-hover:scale-[1.03]"
+          className="size-full object-contain transition duration-300 group-hover:scale-[1.03]"
         />
       </div>
 
@@ -57,12 +57,12 @@ export function ProductCard({ product }: { product: Product }) {
         <div className="flex items-center justify-between gap-2">
           <ColorDots colors={product.colors} />
           <p className="truncate font-mono text-[11px] text-base-content/50">
-            {product.sizes.join(' · ')}
+            {product.sizes.join(" · ")}
           </p>
         </div>
 
         <div className="mt-auto pt-2.5">
-          {user?.role === 'customer' ? (
+          {user?.role === "customer" ? (
             <button
               type="button"
               className="btn btn-neutral btn-sm w-full text-xs"
@@ -72,7 +72,7 @@ export function ProductCard({ product }: { product: Product }) {
             </button>
           ) : !user ? (
             <Link
-              href={`/login?next=/shops/${product.seller?.id ?? ''}`}
+              href={`/login?next=/shops/${product.seller?.id ?? ""}`}
               className="btn btn-outline btn-sm w-full text-xs"
             >
               Sign in to order
@@ -87,7 +87,11 @@ export function ProductCard({ product }: { product: Product }) {
         title={product.name}
         footer={
           <>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setOpen(false)}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setOpen(false)}
+            >
               Cancel
             </button>
             <button
@@ -96,12 +100,19 @@ export function ProductCard({ product }: { product: Product }) {
               disabled={add.isPending || !size}
               onClick={() =>
                 add.mutate(
-                  { productId: product.id, size, color: color || undefined, quantity },
+                  {
+                    productId: product.id,
+                    size,
+                    color: color || undefined,
+                    quantity,
+                  },
                   { onSuccess: () => setOpen(false) },
                 )
               }
             >
-              {add.isPending && <span className="loading loading-spinner loading-xs" />}
+              {add.isPending && (
+                <span className="loading loading-spinner loading-xs" />
+              )}
               Add to bag · {formatMoney(product.price * quantity)}
             </button>
           </>
@@ -113,18 +124,25 @@ export function ProductCard({ product }: { product: Product }) {
             <img
               src={product.image.url}
               alt=""
-              className="size-16 rounded-[6px] object-cover"
+              className="size-16 rounded-[6px] bg-[#ECE8DF] object-contain p-1"
             />
             <div className="min-w-0">
-              <p className="truncate font-display text-sm font-semibold">{product.name}</p>
+              <p className="truncate font-display text-sm font-semibold">
+                {product.name}
+              </p>
               <p className="font-mono text-sm font-semibold tabular-nums text-primary">
-                {formatMoney(product.price)} <span className="text-xs font-normal text-base-content/50">per shirt</span>
+                {formatMoney(product.price)}{" "}
+                <span className="text-xs font-normal text-base-content/50">
+                  per shirt
+                </span>
               </p>
             </div>
           </div>
 
           <div>
-            <p className="mb-2 text-[13px] font-medium text-base-content/85">Size</p>
+            <p className="mb-2 text-[13px] font-medium text-base-content/85">
+              Size
+            </p>
             <div className="flex flex-wrap gap-2">
               {product.sizes.map((s) => (
                 <button
@@ -132,8 +150,8 @@ export function ProductCard({ product }: { product: Product }) {
                   type="button"
                   className={`h-9 min-w-11 rounded-[6px] border px-3 font-mono text-xs font-semibold transition ${
                     size === s
-                      ? 'border-neutral bg-neutral text-neutral-content'
-                      : 'border-base-300 bg-base-100 text-base-content hover:border-base-content/40'
+                      ? "border-neutral bg-neutral text-neutral-content"
+                      : "border-base-300 bg-base-100 text-base-content hover:border-base-content/40"
                   }`}
                   onClick={() => setSize(s)}
                 >
@@ -145,7 +163,9 @@ export function ProductCard({ product }: { product: Product }) {
 
           {product.colors.length > 0 && (
             <div>
-              <p className="mb-2 text-[13px] font-medium text-base-content/85">Colour</p>
+              <p className="mb-2 text-[13px] font-medium text-base-content/85">
+                Colour
+              </p>
               <div className="flex flex-wrap gap-2">
                 {product.colors.map((c) => (
                   <button
@@ -153,14 +173,14 @@ export function ProductCard({ product }: { product: Product }) {
                     type="button"
                     className={`inline-flex h-9 items-center gap-2 rounded-[6px] border px-3 text-xs font-medium capitalize transition ${
                       color === c
-                        ? 'border-neutral bg-neutral text-neutral-content'
-                        : 'border-base-300 bg-base-100 text-base-content hover:border-base-content/40'
+                        ? "border-neutral bg-neutral text-neutral-content"
+                        : "border-base-300 bg-base-100 text-base-content hover:border-base-content/40"
                     }`}
                     onClick={() => setColor(c)}
                   >
                     <span
                       className="size-3 rounded-full border border-black/20"
-                      style={{ backgroundColor: cssColor(c) ?? 'transparent' }}
+                      style={{ backgroundColor: cssColor(c) ?? "transparent" }}
                     />
                     {c}
                   </button>
@@ -181,7 +201,9 @@ export function ProductCard({ product }: { product: Product }) {
                 className="input input-sm h-9 w-24 font-mono tabular-nums"
                 value={quantity}
                 onChange={(e) =>
-                  setQuantity(Math.min(20, Math.max(1, Number(e.target.value) || 1)))
+                  setQuantity(
+                    Math.min(20, Math.max(1, Number(e.target.value) || 1)),
+                  )
                 }
               />
             </label>
