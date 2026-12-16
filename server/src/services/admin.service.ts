@@ -1,6 +1,16 @@
-import { Types, type FilterQuery } from 'mongoose';
+import type { Filter } from 'mongodb';
+import {
+  cartsCollection,
+  designsCollection,
+  ordersCollection,
+  productsCollection,
+  ratingsCollection,
+  reportsCollection,
+  toObjectId,
+  usersCollection,
+} from '../db/collections.js';
 import { deleteUserAuthRecords, revokeUserSessions } from '../lib/auth.js';
-import { Cart, Design, Order, Product, Rating, Report, User, type IUser } from '../models/index.js';
+import type { UserDoc } from '../models/index.js';
 import { AppError } from '../utils/appError.js';
 import { paginate } from '../utils/pagination.js';
 import { containsRegex } from '../utils/regex.js';
@@ -11,20 +21,46 @@ import type {
 } from '../validators/admin.validators.js';
 import { removeFile } from './storage.service.js';
 
-const USER_LIST_FIELDS = 'name username email image role phone address area isActive seller createdAt lastLoginAt';
+const USER_LIST_PROJECTION = {
+  name: 1,
+  username: 1,
+  email: 1,
+  image: 1,
+  role: 1,
+  phone: 1,
+  address: 1,
+  area: 1,
+  isActive: 1,
+  seller: 1,
+  createdAt: 1,
+  lastLoginAt: 1,
+};
+
+const SELLER_REQUEST_PROJECTION = {
+  name: 1,
+  username: 1,
+  email: 1,
+  phone: 1,
+  address: 1,
+  area: 1,
+  createdAt: 1,
+  seller: 1,
+};
 
 
 export async function listUsers(query: ListUsersQuery) {
-  const filter: FilterQuery<IUser> = {};
+  const filter: Filter<UserDoc> = {};
 
   if (query.role) filter.role = query.role;
   if (query.isActive !== undefined) filter.isActive = query.isActive;
 
-  filter.$and = [{ $or: [{ role: { $ne: 'seller' } }, { 'seller.status': 'approved' }] }];
+  const conditions: Filter<UserDoc>[] = [
+    { $or: [{ role: { $ne: 'seller' } }, { 'seller.status': 'approved' }] },
+  ];
 
   if (query.search) {
     const searchRegex = containsRegex(query.search);
-    filter.$and.push({
+    conditions.push({
       $or: [
         { name: searchRegex },
         { username: searchRegex },
@@ -34,20 +70,22 @@ export async function listUsers(query: ListUsersQuery) {
     });
   }
 
-  return paginate(User, filter, {
+  filter.$and = conditions;
+
+  return paginate(usersCollection(), filter, {
     page: query.page,
     limit: query.limit,
-    select: USER_LIST_FIELDS,
+    projection: USER_LIST_PROJECTION,
   });
 }
 
-/** Loads a target user and guarantees admins cannot disable/delete themselves or other admins. */
-async function getManageableUser(targetUserId: string, adminUserId: string) {
+/** Loads a target user and guarantees admins cannot disable or delete themselves or other admins. */
+async function getManageableUser(targetUserId: string, adminUserId: string): Promise<UserDoc> {
   if (targetUserId === adminUserId) {
     throw AppError.forbidden('You cannot modify your own account here', 'SELF_ACTION');
   }
 
-  const user = await User.findById(targetUserId);
+  const user = await usersCollection().findOne({ _id: toObjectId(targetUserId) });
   if (!user) {
     throw AppError.notFound('User not found');
   }
@@ -62,44 +100,59 @@ async function getManageableUser(targetUserId: string, adminUserId: string) {
 
 export async function setUserActive(targetUserId: string, adminUserId: string, isActive: boolean) {
   const user = await getManageableUser(targetUserId, adminUserId);
+  const now = new Date();
 
-  if (isActive) {
-    await User.updateOne({ _id: user._id }, { $set: { isActive: true } });
-  } else {
-    await User.updateOne({ _id: user._id }, { $set: { isActive: false } });
-    await revokeUserSessions(String(user._id));
+  await usersCollection().updateOne({ _id: user._id }, { $set: { isActive, updatedAt: now } });
+
+  if (!isActive) {
+    await revokeUserSessions(user._id.toString());
 
     if (user.role === 'seller') {
-      await Product.updateMany({ seller: user._id }, { $set: { isActive: false } });
+      await productsCollection().updateMany(
+        { seller: user._id },
+        { $set: { isActive: false, updatedAt: now } },
+      );
     }
   }
 
-  return { id: String(user._id), isActive };
+  return { id: user._id.toString(), isActive };
 }
 
 
 export async function deleteUser(targetUserId: string, adminUserId: string) {
   const user = await getManageableUser(targetUserId, adminUserId);
   const userId = user._id;
+  const now = new Date();
 
   if (user.role === 'seller') {
-    const sellerProducts = await Product.find({ seller: userId }).select('image').lean();
+    const sellerProducts = await productsCollection()
+      .find({ seller: userId }, { projection: { image: 1 } })
+      .toArray();
     const productIds = sellerProducts.map((product) => product._id);
 
-    await Product.deleteMany({ seller: userId });
+    await productsCollection().deleteMany({ seller: userId });
 
     if (productIds.length > 0) {
-      await Cart.updateMany(
+      await cartsCollection().updateMany(
         { 'items.product': { $in: productIds } },
-        { $pull: { items: { product: { $in: productIds } } } },
+        {
+          $pull: { items: { product: { $in: productIds } } },
+          $set: { updatedAt: now },
+        },
       );
     }
 
-    await Order.updateMany(
+    await ordersCollection().updateMany(
       { seller: userId, status: { $in: ['pending', 'confirmed'] } },
       {
-        $set: { status: 'cancelled', cancelReason: 'The shop was removed from the platform' },
-        $push: { statusHistory: { status: 'cancelled', at: new Date(), note: 'Shop removed' } },
+        $set: {
+          status: 'cancelled',
+          cancelReason: 'The shop was removed from the platform',
+          updatedAt: now,
+        },
+        $push: {
+          statusHistory: { status: 'cancelled', at: now, note: 'Shop removed' },
+        },
       },
     );
 
@@ -109,25 +162,28 @@ export async function deleteUser(targetUserId: string, adminUserId: string) {
     ]);
   } else {
     await Promise.all([
-      Cart.deleteOne({ customer: userId }),
-      Design.deleteMany({ customer: userId }),
-      Order.deleteMany({ customer: userId, status: 'pending' }),
+      cartsCollection().deleteOne({ customer: userId }),
+      designsCollection().deleteMany({ customer: userId }),
+      ordersCollection().deleteMany({ customer: userId, status: 'pending' }),
     ]);
   }
 
   await Promise.all([
-    Report.deleteMany({ author: userId }),
-    Rating.deleteMany({ user: userId }),
-    deleteUserAuthRecords(String(userId)),
+    reportsCollection().deleteMany({ author: userId }),
+    ratingsCollection().deleteMany({ user: userId }),
+    deleteUserAuthRecords(userId.toString()),
   ]);
 
-  await user.deleteOne();
+  await usersCollection().deleteOne({ _id: userId });
 }
 
 /* ----------------------------- Seller applications ----------------------------- */
 
 export async function listSellerRequests(query: ListSellerRequestsQuery) {
-  const filter: FilterQuery<IUser> = { role: 'seller', 'seller.status': query.status };
+  const filter: Filter<UserDoc> = {
+    role: 'seller',
+    'seller.status': query.status,
+  };
 
   if (query.search) {
     const searchRegex = containsRegex(query.search);
@@ -139,10 +195,10 @@ export async function listSellerRequests(query: ListSellerRequestsQuery) {
     ];
   }
 
-  return paginate(User, filter, {
+  return paginate(usersCollection(), filter, {
     page: query.page,
     limit: query.limit,
-    select: 'name username email phone address area createdAt seller',
+    projection: SELLER_REQUEST_PROJECTION,
   });
 }
 
@@ -151,7 +207,11 @@ export async function reviewSellerRequest(
   adminUserId: string,
   input: ReviewSellerInput,
 ) {
-  const user = await User.findOne({ _id: sellerUserId, role: 'seller' });
+  const user = await usersCollection().findOne({
+    _id: toObjectId(sellerUserId),
+    role: 'seller',
+  });
+
   if (!user?.seller) {
     throw AppError.notFound('Seller application not found');
   }
@@ -163,36 +223,64 @@ export async function reviewSellerRequest(
     );
   }
 
-  user.seller.status = input.action === 'approve' ? 'approved' : 'rejected';
-  user.seller.reviewedAt = new Date();
-  user.seller.reviewedBy = new Types.ObjectId(adminUserId);
-  user.seller.rejectionReason = input.action === 'reject' ? input.reason : undefined;
-  await user.save();
+  const nextStatus = input.action === 'approve' ? 'approved' : 'rejected';
+  const now = new Date();
 
-  return { id: String(user._id), status: user.seller.status };
+  const updateOp =
+    input.action === 'reject'
+      ? {
+          $set: {
+            'seller.status': nextStatus,
+            'seller.reviewedAt': now,
+            'seller.reviewedBy': toObjectId(adminUserId),
+            'seller.rejectionReason': input.reason,
+            updatedAt: now,
+          },
+        }
+      : {
+          $set: {
+            'seller.status': nextStatus,
+            'seller.reviewedAt': now,
+            'seller.reviewedBy': toObjectId(adminUserId),
+            updatedAt: now,
+          },
+          $unset: {
+            'seller.rejectionReason': '' as const,
+          },
+        };
+
+  await usersCollection().updateOne({ _id: user._id }, updateOp);
+
+  return { id: user._id.toString(), status: nextStatus };
 }
 
 /* ---------------------------------- Dashboard ---------------------------------- */
 
 export async function getStats() {
   const [userGroups, pendingSellers, orderGroups, openReports, ratingSummary] = await Promise.all([
-    User.aggregate<{ _id: string; count: number }>([
-      { $group: { _id: '$role', count: { $sum: 1 } } },
-    ]),
-    User.countDocuments({ role: 'seller', 'seller.status': 'pending' }),
-    Order.aggregate<{ _id: { status: string; kind: string }; count: number; revenue: number }>([
-      {
-        $group: {
-          _id: { status: '$status', kind: '$kind' },
-          count: { $sum: 1 },
-          revenue: { $sum: '$totalPrice' },
+    usersCollection()
+      .aggregate<{ _id: string; count: number }>([
+        { $group: { _id: '$role', count: { $sum: 1 } } },
+      ])
+      .toArray(),
+    usersCollection().countDocuments({ role: 'seller', 'seller.status': 'pending' }),
+    ordersCollection()
+      .aggregate<{ _id: { status: string; kind: string }; count: number; revenue: number }>([
+        {
+          $group: {
+            _id: { status: '$status', kind: '$kind' },
+            count: { $sum: 1 },
+            revenue: { $sum: '$totalPrice' },
+          },
         },
-      },
-    ]),
-    Report.countDocuments({ status: 'open' }),
-    Rating.aggregate<{ sum: number; count: number }>([
-      { $group: { _id: null, sum: { $sum: '$score' }, count: { $sum: 1 } } },
-    ]),
+      ])
+      .toArray(),
+    reportsCollection().countDocuments({ status: 'open' }),
+    ratingsCollection()
+      .aggregate<{ sum: number; count: number }>([
+        { $group: { _id: null, sum: { $sum: '$score' }, count: { $sum: 1 } } },
+      ])
+      .toArray(),
   ]);
 
   const userCounts: Record<string, number> = { customer: 0, seller: 0, admin: 0 };
@@ -220,7 +308,8 @@ export async function getStats() {
   }
 
   const ratingCount = ratingSummary[0]?.count ?? 0;
-  const ratingAverage = ratingCount > 0 ? Math.round((ratingSummary[0]!.sum / ratingCount) * 10) / 10 : 0;
+  const ratingAverage =
+    ratingCount > 0 ? Math.round((ratingSummary[0]!.sum / ratingCount) * 10) / 10 : 0;
 
   return {
     users: userCounts,

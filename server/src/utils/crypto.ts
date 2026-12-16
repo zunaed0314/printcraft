@@ -4,7 +4,7 @@ export const sha256 = (value: string): string => createHash('sha256').update(val
 
 export const randomToken = (bytes = 48): string => randomBytes(bytes).toString('base64url');
 
-const ORDER_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; 
+const ORDER_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no look-alike chars
 
 export function generateOrderNumber(date = new Date()): string {
   const yy = String(date.getUTCFullYear()).slice(2);

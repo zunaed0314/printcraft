@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
 import { env, isProd } from '../config/env.js';
-import type { IStoredFile } from '../models/shared.js';
+import type { StoredFile } from '../models/index.js';
 import { AppError } from '../utils/appError.js';
 import { detectFileType } from '../utils/fileType.js';
 import { logger } from '../utils/logger.js';
@@ -16,8 +16,8 @@ interface UploadInput {
 }
 
 interface StorageDriver {
-  upload(file: UploadInput, folder: StorageFolder): Promise<IStoredFile>;
-  remove(file: Pick<IStoredFile, 'publicId' | 'resourceType'>): Promise<void>;
+  upload(file: UploadInput, folder: StorageFolder): Promise<StoredFile>;
+  remove(file: Pick<StoredFile, 'publicId' | 'resourceType'>): Promise<void>;
   owns(url: string): boolean;
 }
 
@@ -29,7 +29,7 @@ function createCloudinaryDriver(): StorageDriver {
 
   return {
     upload(file, folder) {
-      return new Promise<IStoredFile>((resolve, reject) => {
+      return new Promise<StoredFile>((resolve, reject) => {
         const stream = cloudinary.uploader.upload_stream(
           { folder: `printcraft/${folder}`, resource_type: 'auto', overwrite: false },
           (err, result) => {
@@ -97,7 +97,7 @@ if (!env.CLOUDINARY_URL && !isProd) {
 
 /* -------------------------------- Public API -------------------------------- */
 
-export async function uploadFile(file: UploadInput, folder: StorageFolder): Promise<IStoredFile> {
+export async function uploadFile(file: UploadInput, folder: StorageFolder): Promise<StoredFile> {
   try {
     return await driver.upload(file, folder);
   } catch (err) {
@@ -107,7 +107,7 @@ export async function uploadFile(file: UploadInput, folder: StorageFolder): Prom
 }
 
 /** Best-effort cleanup - never throws, a leftover file must not fail a request. */
-export async function removeFile(file?: Pick<IStoredFile, 'publicId' | 'resourceType'> | null): Promise<void> {
+export async function removeFile(file?: Pick<StoredFile, 'publicId' | 'resourceType'> | null): Promise<void> {
   if (!file?.publicId) return;
   try {
     await driver.remove(file);

@@ -1,5 +1,5 @@
-import type { RequestHandler } from "express";
-import type { ZodType } from "zod";
+import type { Request, RequestHandler } from 'express';
+import type { ZodType } from 'zod';
 
 interface ValidationSchemas {
   params?: ZodType;
@@ -7,15 +7,15 @@ interface ValidationSchemas {
   body?: ZodType;
 }
 
-export const validate =
-  (schemas: ValidationSchemas): RequestHandler =>
-  (req, _res, next) => {
+
+export function validate(schemas: ValidationSchemas): RequestHandler {
+  return (req, _res, next) => {
     try {
       if (schemas.params) {
         req.params = schemas.params.parse(req.params) as typeof req.params;
       }
       if (schemas.query) {
-        req.query = schemas.query.parse(req.query) as typeof req.query;
+        req.validatedQuery = schemas.query.parse(req.query) as Record<string, unknown>;
       }
       if (schemas.body) {
         req.body = schemas.body.parse(req.body ?? {});
@@ -25,3 +25,8 @@ export const validate =
       next(err);
     }
   };
+}
+
+export function getValidatedQuery<T>(req: Request): T {
+  return (req.validatedQuery ?? req.query) as T;
+}

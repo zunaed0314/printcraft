@@ -3,7 +3,6 @@ import { betterAuth } from 'better-auth';
 import { APIError } from 'better-auth/api';
 import { username } from 'better-auth/plugins';
 import { ObjectId } from 'mongodb';
-import mongoose from 'mongoose';
 import {
   env,
   isGoogleOAuthEnabled,
@@ -12,6 +11,13 @@ import {
   supportsMongoTransactions,
   trustedOrigins,
 } from '../config/env.js';
+import {
+  accountsCollection,
+  sessionsCollection,
+  toIdVariants,
+  usersCollection,
+} from '../db/collections.js';
+import { getClient, getDb, isDbConnected } from '../db/connection.js';
 import { logger } from '../utils/logger.js';
 import {
   addressSchema,
@@ -24,24 +30,23 @@ const SECONDS_PER_DAY = 24 * 60 * 60;
 
 
 async function generateUniqueUsername(email?: string, name?: string): Promise<string> {
-  const db = mongoose.connection.db;
   const rawSeed = (email?.split('@')[0] ?? name ?? 'user')
     .toLowerCase()
     .replace(/[^a-z0-9_.-]/g, '')
     .slice(0, 22);
 
-  const base = rawSeed.length >= 3 ? rawSeed : `user_${rawSeed || 'pc'}`;
+  const baseUsername = rawSeed.length >= 3 ? rawSeed : `user_${rawSeed || 'pc'}`;
 
-  if (!db) return base;
+  if (!isDbConnected()) return baseUsername;
 
-  const usersCollection = db.collection('users');
-  const existing = await usersCollection.findOne({ username: base }, { projection: { _id: 1 } });
-  if (!existing) return base;
+  const users = usersCollection();
+  const existing = await users.findOne({ username: baseUsername }, { projection: { _id: 1 } });
+  if (!existing) return baseUsername;
 
   for (let attempt = 0; attempt < 10; attempt++) {
     const suffix = Math.floor(1000 + Math.random() * 9000);
-    const candidate = `${base.slice(0, 24)}_${suffix}`;
-    const clash = await usersCollection.findOne({ username: candidate }, { projection: { _id: 1 } });
+    const candidate = `${baseUsername.slice(0, 24)}_${suffix}`;
+    const clash = await users.findOne({ username: candidate }, { projection: { _id: 1 } });
     if (!clash) return candidate;
   }
 
@@ -67,26 +72,26 @@ function validateProfileFields(data: Record<string, unknown>): Record<string, un
   }
 
   if (typeof cleaned.username === 'string' && cleaned.username.trim() !== '') {
-    const result = usernameSchema.safeParse(cleaned.username);
-    if (!result.success) {
+    const parsed = usernameSchema.safeParse(cleaned.username);
+    if (!parsed.success) {
       throw new APIError('UNPROCESSABLE_ENTITY', {
-        message: result.error.issues[0]?.message ?? 'Invalid username',
+        message: parsed.error.issues[0]?.message ?? 'Invalid username',
       });
     }
-    cleaned.username = result.data;
+    cleaned.username = parsed.data;
   }
 
   if (cleaned.phone !== undefined && cleaned.phone !== null) {
     if (cleaned.phone === '') {
       cleaned.phone = undefined;
     } else {
-      const result = phoneSchema.safeParse(cleaned.phone);
-      if (!result.success) {
+      const parsed = phoneSchema.safeParse(cleaned.phone);
+      if (!parsed.success) {
         throw new APIError('UNPROCESSABLE_ENTITY', {
-          message: result.error.issues[0]?.message ?? 'Enter a valid phone number',
+          message: parsed.error.issues[0]?.message ?? 'Enter a valid phone number',
         });
       }
-      cleaned.phone = result.data;
+      cleaned.phone = parsed.data;
     }
   }
 
@@ -94,13 +99,13 @@ function validateProfileFields(data: Record<string, unknown>): Record<string, un
     if (cleaned.area === '') {
       cleaned.area = undefined;
     } else {
-      const result = areaSchema.safeParse(cleaned.area);
-      if (!result.success) {
+      const parsed = areaSchema.safeParse(cleaned.area);
+      if (!parsed.success) {
         throw new APIError('UNPROCESSABLE_ENTITY', {
           message: 'Select a valid delivery area',
         });
       }
-      cleaned.area = result.data;
+      cleaned.area = parsed.data;
     }
   }
 
@@ -108,13 +113,13 @@ function validateProfileFields(data: Record<string, unknown>): Record<string, un
     if (cleaned.address === '') {
       cleaned.address = undefined;
     } else {
-      const result = addressSchema.safeParse(cleaned.address);
-      if (!result.success) {
+      const parsed = addressSchema.safeParse(cleaned.address);
+      if (!parsed.success) {
         throw new APIError('UNPROCESSABLE_ENTITY', {
-          message: result.error.issues[0]?.message ?? 'Address is too short',
+          message: parsed.error.issues[0]?.message ?? 'Address is too short',
         });
       }
-      cleaned.address = result.data;
+      cleaned.address = parsed.data;
     }
   }
 
@@ -123,11 +128,13 @@ function validateProfileFields(data: Record<string, unknown>): Record<string, un
 
 
 async function assertAccountCanSignIn(userId: string): Promise<void> {
-  const db = mongoose.connection.db;
-  if (!db) return;
+  if (!isDbConnected()) return;
 
-  const filter = ObjectId.isValid(userId) ? { _id: new ObjectId(userId) } : { _id: userId as never };
-  const user = await db.collection('users').findOne(filter, {
+  const filter = ObjectId.isValid(userId)
+    ? { _id: new ObjectId(userId) }
+    : { _id: userId as unknown as ObjectId };
+
+  const user = await usersCollection().findOne(filter, {
     projection: { isActive: 1, role: 1, seller: 1 },
   });
 
@@ -142,12 +149,14 @@ async function assertAccountCanSignIn(userId: string): Promise<void> {
 
   if (user.role === 'seller') {
     const sellerStatus = user.seller?.status;
+
     if (sellerStatus === 'pending') {
       throw new APIError('FORBIDDEN', {
         code: 'SELLER_PENDING',
         message: 'Your seller application is still waiting for admin approval.',
       });
     }
+
     if (sellerStatus === 'rejected') {
       const reasonText = user.seller?.rejectionReason
         ? ` Reason: ${user.seller.rejectionReason}`
@@ -159,20 +168,16 @@ async function assertAccountCanSignIn(userId: string): Promise<void> {
     }
   }
 
-  await db
-    .collection('users')
+  // Record last login time (best-effort, never blocks login).
+  await usersCollection()
     .updateOne(filter, { $set: { lastLoginAt: new Date() } })
     .catch(() => undefined);
 }
 
 
 function buildAuthInstance() {
-  const db = mongoose.connection.db;
-  if (!db) {
-    throw new Error('MongoDB must be connected before initializing Better Auth. Call connectDB() first.');
-  }
-
-  const client = mongoose.connection.getClient();
+  const db = getDb();
+  const client = getClient();
 
   if (!isGoogleOAuthEnabled && !isTest) {
     logger.info('Google OAuth is disabled (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to enable)');
@@ -185,11 +190,10 @@ function buildAuthInstance() {
     basePath: '/api/auth',
     trustedOrigins,
 
-    database: mongodbAdapter(db as unknown as import('mongodb').Db, {
+    // Native MongoDB adapter with plural collection names (`users`, `sessions`, `accounts`).
+    database: mongodbAdapter(db, {
       usePlural: true,
-      ...(supportsMongoTransactions
-        ? { client: client as unknown as import('mongodb').MongoClient, transaction: true }
-        : { transaction: false }),
+      ...(supportsMongoTransactions ? { client, transaction: true } : { transaction: false }),
     }),
 
     emailAndPassword: {
@@ -211,7 +215,7 @@ function buildAuthInstance() {
         }
       : {}),
 
-    // Allow users who signed up with email/password to safely link Google later (same verified email).
+    // Allow users who signed up with email/password to safely link Google later.
     account: {
       accountLinking: {
         enabled: true,
@@ -219,14 +223,13 @@ function buildAuthInstance() {
       },
     },
 
-    // Database-backed sessions (disabling cookie cache ensures admin bans take effect immediately).
+    // Database-backed sessions (disabling cookie cache ensures admin bans apply immediately).
     session: {
       expiresIn: env.SESSION_EXPIRES_IN_DAYS * SECONDS_PER_DAY,
       updateAge: SECONDS_PER_DAY,
       cookieCache: { enabled: false },
     },
 
-    // Built-in brute-force protection for Better Auth endpoints (disabled in automated tests).
     rateLimit: {
       enabled: !isTest,
       window: 60,
@@ -238,45 +241,21 @@ function buildAuthInstance() {
       },
     },
 
-    // Extra PrintCraft fields stored directly on the `users` document.
-    // `input: false` prevents users from tampering with `role` or `isActive` during signup/profile update.
+    
     user: {
       changeEmail: {
         enabled: true,
         updateEmailWithoutVerification: true,
       },
       additionalFields: {
-        role: {
-          type: 'string',
-          required: false,
-          defaultValue: 'customer',
-          input: false,
-        },
-        isActive: {
-          type: 'boolean',
-          required: false,
-          defaultValue: true,
-          input: false,
-        },
-        phone: {
-          type: 'string',
-          required: false,
-          input: true,
-        },
-        address: {
-          type: 'string',
-          required: false,
-          input: true,
-        },
-        area: {
-          type: 'string',
-          required: false,
-          input: true,
-        },
+        role: { type: 'string', required: false, defaultValue: 'customer', input: false },
+        isActive: { type: 'boolean', required: false, defaultValue: true, input: false },
+        phone: { type: 'string', required: false, input: true },
+        address: { type: 'string', required: false, input: true },
+        area: { type: 'string', required: false, input: true },
       },
     },
 
-    // Enables signing in and updating profiles with a unique username.
     plugins: [
       username({
         minUsernameLength: 3,
@@ -285,7 +264,6 @@ function buildAuthInstance() {
       }),
     ],
 
-    // Lifecycle hooks that enforce PrintCraft business rules on every auth action.
     databaseHooks: {
       user: {
         create: {
@@ -305,7 +283,6 @@ function buildAuthInstance() {
                 name: (validated.name as string | undefined) || resolvedUsername,
                 username: resolvedUsername,
                 displayUsername: (validated.displayUsername as string | undefined) || resolvedUsername,
-                // Always enforce safe defaults on newly created users.
                 role: 'customer',
                 isActive: true,
               },
@@ -315,7 +292,6 @@ function buildAuthInstance() {
         update: {
           before: async (data) => {
             const validated = validateProfileFields(data as Record<string, unknown>);
-            // Extra safety: never allow profile updates to touch `role` or `isActive`.
             delete validated.role;
             delete validated.isActive;
             return { data: validated };
@@ -344,13 +320,10 @@ function buildAuthInstance() {
 export type AuthInstance = ReturnType<typeof buildAuthInstance>;
 
 declare global {
-  // eslint-disable-next-line no-var
   var __pcBetterAuth: AuthInstance | undefined;
 }
 
-/**
- * Returns the cached Better Auth instance (creating it on first use after `connectDB()`).
- */
+/** Returns the cached Better Auth instance (created on first use after `connectDB()`). */
 export function getAuth(): AuthInstance {
   if (!globalThis.__pcBetterAuth) {
     globalThis.__pcBetterAuth = buildAuthInstance();
@@ -358,40 +331,23 @@ export function getAuth(): AuthInstance {
   return globalThis.__pcBetterAuth;
 }
 
-/** Clears the cached Better Auth instance (called when disconnecting MongoDB in tests). */
+/** Clears the cached Better Auth instance (called when disconnecting MongoDB). */
 export function resetAuthInstance(): void {
   globalThis.__pcBetterAuth = undefined;
 }
 
-/**
- * Deletes all Better Auth sessions for a user (used when an admin disables or deletes an account).
- */
+/** Deletes every active Better Auth session for a user (logs them out on all devices). */
 export async function revokeUserSessions(userId: string): Promise<void> {
-  const db = mongoose.connection.db;
-  if (!db) return;
-
-  const idVariants: unknown[] = [userId];
-  if (ObjectId.isValid(userId)) {
-    idVariants.push(new ObjectId(userId));
-  }
-
-  await db.collection('sessions').deleteMany({ userId: { $in: idVariants } });
+  if (!isDbConnected()) return;
+  await sessionsCollection().deleteMany({ userId: { $in: toIdVariants(userId) } });
 }
 
-/**
- * Deletes all Better Auth sessions and linked credential/OAuth accounts for a deleted user.
- */
+/** Deletes all Better Auth sessions and linked credential/OAuth accounts for a deleted user. */
 export async function deleteUserAuthRecords(userId: string): Promise<void> {
-  const db = mongoose.connection.db;
-  if (!db) return;
-
-  const idVariants: unknown[] = [userId];
-  if (ObjectId.isValid(userId)) {
-    idVariants.push(new ObjectId(userId));
-  }
-
+  if (!isDbConnected()) return;
+  const variants = toIdVariants(userId);
   await Promise.all([
-    db.collection('sessions').deleteMany({ userId: { $in: idVariants } }),
-    db.collection('accounts').deleteMany({ userId: { $in: idVariants } }),
+    sessionsCollection().deleteMany({ userId: { $in: variants } }),
+    accountsCollection().deleteMany({ userId: { $in: variants } }),
   ]);
 }

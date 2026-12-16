@@ -1,91 +1,125 @@
+import type { Request, Response } from 'express';
 import { getAuth } from '../middlewares/authenticate.js';
+import { getValidatedQuery } from '../middlewares/validate.js';
 import * as adminService from '../services/admin.service.js';
 import * as ratingService from '../services/rating.service.js';
 import * as reportService from '../services/report.service.js';
-import { asyncHandler } from '../utils/asyncHandler.js';
 import { sendNoContent, sendSuccess } from '../utils/response.js';
-import type { ListSellerRequestsQuery, ListUsersQuery, ReviewSellerInput } from '../validators/admin.validators.js';
+import type {
+  ListSellerRequestsQuery,
+  ListUsersQuery,
+  ReviewSellerInput,
+} from '../validators/admin.validators.js';
 import type { UpsertRatingInput } from '../validators/rating.validators.js';
-import type { CreateReportInput, ListReportsQuery, UpdateReportInput } from '../validators/report.validators.js';
+import type {
+  CreateReportInput,
+  ListReportsQuery,
+  UpdateReportInput,
+} from '../validators/report.validators.js';
 
-/* ---------------------------------- reports ---------------------------------- */
+/* --------------------------------- Reports -------------------------------- */
 
-export const createReport = asyncHandler(async (req, res) => {
+export async function createReport(req: Request, res: Response): Promise<void> {
   const { userId, role } = getAuth(req);
+  const input = req.body as CreateReportInput;
+
   const report = await reportService.createReport(
     { userId, role: role as 'customer' | 'seller' },
-    req.body as CreateReportInput,
+    input,
   );
   sendSuccess(res, report, { status: 201 });
-});
+}
 
-export const listMyReports = asyncHandler(async (req, res) => {
-  const { page, limit } = req.query as unknown as { page: number; limit: number };
-  const { items, meta } = await reportService.listMyReports(getAuth(req).userId, page, limit);
+export async function listMyReports(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const { page, limit } = getValidatedQuery<{ page: number; limit: number }>(req);
+  const { items, meta } = await reportService.listMyReports(userId, page, limit);
   sendSuccess(res, items, { meta });
-});
+}
 
-export const listReports = asyncHandler(async (req, res) => {
-  const { items, meta } = await reportService.listReports(req.query as unknown as ListReportsQuery);
+export async function listReports(req: Request, res: Response): Promise<void> {
+  const query = getValidatedQuery<ListReportsQuery>(req);
+  const { items, meta } = await reportService.listReports(query);
   sendSuccess(res, items, { meta });
-});
+}
 
-export const updateReport = asyncHandler(async (req, res) => {
-  sendSuccess(
-    res,
-    await reportService.updateReport(req.params.id as string, getAuth(req).userId, req.body as UpdateReportInput),
-  );
-});
+export async function updateReport(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const reportId = req.params.id as string;
+  const input = req.body as UpdateReportInput;
 
-/* ---------------------------------- ratings ---------------------------------- */
+  const updatedReport = await reportService.updateReport(reportId, userId, input);
+  sendSuccess(res, updatedReport);
+}
 
-export const ratingSummary = asyncHandler(async (_req, res) => {
-  sendSuccess(res, await ratingService.getSummary());
-});
+/* --------------------------------- Ratings -------------------------------- */
 
-export const getMyRating = asyncHandler(async (req, res) => {
-  sendSuccess(res, (await ratingService.getMyRating(getAuth(req).userId)) ?? null);
-});
+export async function ratingSummary(_req: Request, res: Response): Promise<void> {
+  const summary = await ratingService.getSummary();
+  sendSuccess(res, summary);
+}
 
-export const upsertMyRating = asyncHandler(async (req, res) => {
-  sendSuccess(res, await ratingService.upsertMyRating(getAuth(req).userId, req.body as UpsertRatingInput));
-});
+export async function getMyRating(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const rating = await ratingService.getMyRating(userId);
+  sendSuccess(res, rating ?? null);
+}
 
-export const listRatings = asyncHandler(async (req, res) => {
-  const { page, limit } = req.query as unknown as { page: number; limit: number };
+export async function upsertMyRating(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const input = req.body as UpsertRatingInput;
+
+  const savedRating = await ratingService.upsertMyRating(userId, input);
+  sendSuccess(res, savedRating);
+}
+
+export async function listRatings(req: Request, res: Response): Promise<void> {
+  const { page, limit } = getValidatedQuery<{ page: number; limit: number }>(req);
   const { items, meta } = await ratingService.listRatings(page, limit);
   sendSuccess(res, items, { meta });
-});
+}
 
-/* ----------------------------------- admin ----------------------------------- */
+/* ---------------------------------- Admin --------------------------------- */
 
-export const adminStats = asyncHandler(async (_req, res) => {
-  sendSuccess(res, await adminService.getStats());
-});
+export async function adminStats(_req: Request, res: Response): Promise<void> {
+  const stats = await adminService.getStats();
+  sendSuccess(res, stats);
+}
 
-export const adminListUsers = asyncHandler(async (req, res) => {
-  const { items, meta } = await adminService.listUsers(req.query as unknown as ListUsersQuery);
+export async function adminListUsers(req: Request, res: Response): Promise<void> {
+  const query = getValidatedQuery<ListUsersQuery>(req);
+  const { items, meta } = await adminService.listUsers(query);
   sendSuccess(res, items, { meta });
-});
+}
 
-export const adminSetUserStatus = asyncHandler(async (req, res) => {
+export async function adminSetUserStatus(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const targetUserId = req.params.id as string;
   const { isActive } = req.body as { isActive: boolean };
-  sendSuccess(res, await adminService.setUserActive(req.params.id as string, getAuth(req).userId, isActive));
-});
 
-export const adminDeleteUser = asyncHandler(async (req, res) => {
-  await adminService.deleteUser(req.params.id as string, getAuth(req).userId);
+  const result = await adminService.setUserActive(targetUserId, userId, isActive);
+  sendSuccess(res, result);
+}
+
+export async function adminDeleteUser(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const targetUserId = req.params.id as string;
+
+  await adminService.deleteUser(targetUserId, userId);
   sendNoContent(res);
-});
+}
 
-export const adminListSellerRequests = asyncHandler(async (req, res) => {
-  const { items, meta } = await adminService.listSellerRequests(req.query as unknown as ListSellerRequestsQuery);
+export async function adminListSellerRequests(req: Request, res: Response): Promise<void> {
+  const query = getValidatedQuery<ListSellerRequestsQuery>(req);
+  const { items, meta } = await adminService.listSellerRequests(query);
   sendSuccess(res, items, { meta });
-});
+}
 
-export const adminReviewSeller = asyncHandler(async (req, res) => {
-  sendSuccess(
-    res,
-    await adminService.reviewSellerRequest(req.params.id as string, getAuth(req).userId, req.body as ReviewSellerInput),
-  );
-});
+export async function adminReviewSeller(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const sellerUserId = req.params.id as string;
+  const input = req.body as ReviewSellerInput;
+
+  const result = await adminService.reviewSellerRequest(sellerUserId, userId, input);
+  sendSuccess(res, result);
+}

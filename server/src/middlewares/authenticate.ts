@@ -1,12 +1,12 @@
 import type { NextFunction, Request, Response } from 'express';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { Role, SellerStatus } from '../config/constants.js';
+import { toObjectId, usersCollection } from '../db/collections.js';
 import { connectDB } from '../db/connection.js';
 import { getAuth as getBetterAuth } from '../lib/auth.js';
-import { User } from '../models/index.js';
 import { AppError } from '../utils/appError.js';
-import { asyncHandler } from '../utils/asyncHandler.js';
 
+/** Information about the signed-in user attached to `req.auth` after authentication. */
 export interface AuthContext {
   userId: string;
   role: Role;
@@ -18,11 +18,15 @@ declare global {
   namespace Express {
     interface Request {
       auth?: AuthContext;
+      validatedQuery?: Record<string, unknown>;
     }
   }
 }
 
-
+/**
+ * Fast pre-check for any auth credentials (Better Auth cookie or Bearer token).
+ * Rejects anonymous requests immediately without touching MongoDB.
+ */
 function hasCredentials(req: Request): boolean {
   const cookieHeader = req.headers.cookie;
   const authHeader = req.headers.authorization;
@@ -32,7 +36,7 @@ function hasCredentials(req: Request): boolean {
 }
 
 
-export const authenticate = asyncHandler(async (req: Request, _res: Response, next: NextFunction) => {
+export async function authenticate(req: Request, _res: Response, next: NextFunction): Promise<void> {
   if (!hasCredentials(req)) {
     throw AppError.unauthorized('Authentication required');
   }
@@ -48,9 +52,10 @@ export const authenticate = asyncHandler(async (req: Request, _res: Response, ne
     throw AppError.unauthorized('Your session has expired. Please log in again.', 'SESSION_EXPIRED');
   }
 
-  const user = await User.findById(sessionResult.user.id)
-    .select('role isActive seller.status')
-    .lean();
+  const user = await usersCollection().findOne(
+    { _id: toObjectId(sessionResult.user.id) },
+    { projection: { role: 1, isActive: 1, 'seller.status': 1 } },
+  );
 
   if (!user || !user.isActive) {
     throw AppError.unauthorized('This account is disabled or unavailable', 'ACCOUNT_DISABLED');
@@ -68,8 +73,9 @@ export const authenticate = asyncHandler(async (req: Request, _res: Response, ne
   };
 
   next();
-});
+}
 
+/** Returns `req.auth` or throws 401 if a route forgot to apply `authenticate`. */
 export function getAuth(req: Request): AuthContext {
   if (!req.auth) {
     throw AppError.unauthorized('Authentication required');
@@ -77,16 +83,18 @@ export function getAuth(req: Request): AuthContext {
   return req.auth;
 }
 
-export const optionalAuth = (req: Request, res: Response, next: NextFunction): void => {
+/** Populates `req.auth` when a valid session exists, while still allowing anonymous visitors. */
+export async function optionalAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   if (!hasCredentials(req)) {
     next();
     return;
   }
 
-  authenticate(req, res, (err?: unknown) => {
-    if (err) {
-      req.auth = undefined;
-    }
-    next();
-  });
-};
+  try {
+    await authenticate(req, res, () => undefined);
+  } catch {
+    req.auth = undefined;
+  }
+
+  next();
+}

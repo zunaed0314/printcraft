@@ -4,4 +4,4 @@ dist
 uploads
 *.log
 .vercel
-tests
+.env.example

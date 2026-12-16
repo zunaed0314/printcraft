@@ -20,7 +20,7 @@ function findUnsafeKey(value: unknown, depth = 0): string | null {
   if (value !== null && typeof value === 'object') {
     for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
       if (
-        key.startsWith('$') ||
+        key.includes('$') ||
         key.includes('.') ||
         key === '__proto__' ||
         key === 'constructor' ||
@@ -36,10 +36,7 @@ function findUnsafeKey(value: unknown, depth = 0): string | null {
   return null;
 }
 
-/**
- * Defense-in-depth middleware against NoSQL operator injection and prototype pollution.
- * Runs before route validators on `req.body`, `req.query`, and `req.params`.
- */
+
 export const sanitizeRequest: RequestHandler = (req, _res, next) => {
   const targets = [req.body, req.query, req.params];
   for (const target of targets) {

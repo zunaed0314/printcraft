@@ -1,6 +1,6 @@
 import { Router } from 'express';
-import mongoose from 'mongoose';
 import { meta } from '../controllers/catalog.controller.js';
+import { connectDB } from '../db/connection.js';
 import { sendSuccess } from '../utils/response.js';
 import accountRoutes from './account.routes.js';
 import { productRouter, sellerRouter } from './catalog.routes.js';
@@ -15,7 +15,8 @@ router.get('/health', (_req, res) => {
 
 router.get('/health/ready', async (_req, res) => {
   try {
-    await mongoose.connection.db?.admin().ping();
+    const db = await connectDB();
+    await db.admin().ping();
     sendSuccess(res, { status: 'ready' });
   } catch {
     res.status(503).json({
@@ -29,6 +30,7 @@ router.get('/meta', meta);
 
 router.use('/account', accountRoutes);
 
+// Marketplace features
 router.use('/sellers', sellerRouter);
 router.use('/products', productRouter);
 router.use('/cart', cartRouter);

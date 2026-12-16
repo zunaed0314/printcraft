@@ -1,18 +1,23 @@
 import { fromNodeHeaders } from 'better-auth/node';
-import type { IncomingHttpHeaders } from 'http';
-import { ObjectId } from 'mongodb';
-import mongoose from 'mongoose';
+import type { IncomingHttpHeaders } from 'node:http';
+import {
+  accountsCollection,
+  toIdVariants,
+  toObjectId,
+  usersCollection,
+} from '../db/collections.js';
 import { deleteUserAuthRecords, getAuth, revokeUserSessions } from '../lib/auth.js';
-import { User, type IUser } from '../models/index.js';
+import type { UserDoc } from '../models/index.js';
 import { AppError } from '../utils/appError.js';
 import type { RegisterSellerInput } from '../validators/auth.validators.js';
 import { removeFile, uploadFile } from './storage.service.js';
 
+interface AuthMetadata {
+  hasPassword: boolean;
+  providers: string[];
+}
 
-export function toPublicUser(
-  user: Partial<IUser> & { _id: unknown },
-  authMeta?: { hasPassword: boolean; providers: string[] },
-) {
+export function toPublicUser(user: Partial<UserDoc> & { _id: unknown }, authMeta?: AuthMetadata) {
   return {
     id: String(user._id),
     name: user.name ?? user.username ?? 'User',
@@ -38,18 +43,12 @@ export function toPublicUser(
 }
 
 
-async function getUserAuthMetadata(userId: string): Promise<{ hasPassword: boolean; providers: string[] }> {
-  const db = mongoose.connection.db;
-  if (!db) return { hasPassword: false, providers: [] };
-
-  const idVariants: unknown[] = [userId];
-  if (ObjectId.isValid(userId)) {
-    idVariants.push(new ObjectId(userId));
-  }
-
-  const linkedAccounts = await db
-    .collection('accounts')
-    .find({ userId: { $in: idVariants } }, { projection: { providerId: 1, password: 1 } })
+async function getUserAuthMetadata(userId: string): Promise<AuthMetadata> {
+  const linkedAccounts = await accountsCollection()
+    .find(
+      { userId: { $in: toIdVariants(userId) } },
+      { projection: { providerId: 1, password: 1 } },
+    )
     .toArray();
 
   const providers = Array.from(
@@ -61,16 +60,21 @@ async function getUserAuthMetadata(userId: string): Promise<{ hasPassword: boole
   );
 
   const hasPassword = linkedAccounts.some(
-    (account) => account.providerId === 'credential' && typeof account.password === 'string' && account.password.length > 0,
+    (account) =>
+      account.providerId === 'credential' &&
+      typeof account.password === 'string' &&
+      account.password.length > 0,
   );
 
   return { hasPassword, providers };
 }
 
+/** Checks that neither username nor email is already in use before uploading seller files. */
 async function assertUsernameAndEmailAvailable(username: string, email: string): Promise<void> {
-  const existing = await User.findOne({ $or: [{ username }, { email }] })
-    .select('username email')
-    .lean();
+  const existing = await usersCollection().findOne(
+    { $or: [{ username }, { email }] },
+    { projection: { username: 1, email: 1 } },
+  );
 
   if (!existing) return;
 
@@ -80,10 +84,10 @@ async function assertUsernameAndEmailAvailable(username: string, email: string):
   throw AppError.conflict('That email is already registered', 'DUPLICATE_KEY', { field: 'email' });
 }
 
-
+/** Returns the signed-in user's full PrintCraft profile and linked login providers. */
 export async function getMyAccount(userId: string) {
   const [user, authMeta] = await Promise.all([
-    User.findById(userId).lean(),
+    usersCollection().findOne({ _id: toObjectId(userId) }),
     getUserAuthMetadata(userId),
   ]);
 
@@ -120,10 +124,11 @@ export async function registerSellerAccount(
 
     createdUserId = signupResult.user.id;
 
+    // Pending sellers must wait for admin approval before logging in.
     await revokeUserSessions(createdUserId);
 
-    const updatedUser = await User.findByIdAndUpdate(
-      createdUserId,
+    const updatedUser = await usersCollection().findOneAndUpdate(
+      { _id: toObjectId(createdUserId) },
       {
         $set: {
           role: 'seller',
@@ -132,10 +137,11 @@ export async function registerSellerAccount(
             status: 'pending',
             document: storedDocument,
           },
+          updatedAt: new Date(),
         },
       },
-      { new: true, runValidators: true },
-    ).lean();
+      { returnDocument: 'after' },
+    );
 
     if (!updatedUser) {
       throw new Error('Created seller user could not be loaded');
@@ -143,29 +149,37 @@ export async function registerSellerAccount(
 
     return toPublicUser(updatedUser, { hasPassword: true, providers: ['credential'] });
   } catch (err) {
+    // Clean up uploaded file and partially created user if anything failed.
     await removeFile(storedDocument);
     if (createdUserId) {
       await deleteUserAuthRecords(createdUserId).catch(() => undefined);
-      await User.deleteOne({ _id: createdUserId }).catch(() => undefined);
+      await usersCollection()
+        .deleteOne({ _id: toObjectId(createdUserId) })
+        .catch(() => undefined);
     }
     throw err;
   }
 }
 
-/** Updates a seller's company name (standard user fields go through Better Auth's updateUser). */
+/** Updates a seller's company name (regular user fields go through Better Auth's updateUser). */
 export async function updateSellerCompanyName(userId: string, companyName: string) {
-  const user = await User.findOneAndUpdate(
-    { _id: userId, role: 'seller' },
-    { $set: { 'seller.companyName': companyName } },
-    { new: true, runValidators: true },
-  ).lean();
+  const updatedUser = await usersCollection().findOneAndUpdate(
+    { _id: toObjectId(userId), role: 'seller' },
+    {
+      $set: {
+        'seller.companyName': companyName,
+        updatedAt: new Date(),
+      },
+    },
+    { returnDocument: 'after' },
+  );
 
-  if (!user) {
+  if (!updatedUser) {
     throw AppError.forbidden('Only seller accounts have a company name');
   }
 
   const authMeta = await getUserAuthMetadata(userId);
-  return toPublicUser(user, authMeta);
+  return toPublicUser(updatedUser, authMeta);
 }
 
 

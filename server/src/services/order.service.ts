@@ -1,7 +1,16 @@
-import { Types, type FilterQuery } from 'mongoose';
+import { ObjectId, type Filter } from 'mongodb';
 import type { Role } from '../config/constants.js';
+import {
+  cartsCollection,
+  designsCollection,
+  findUsersByIds,
+  ordersCollection,
+  productsCollection,
+  toObjectId,
+  usersCollection,
+} from '../db/collections.js';
 import { withTransaction } from '../db/transaction.js';
-import { Cart, Design, Order, Product, User, type IOrder, type IOrderItem } from '../models/index.js';
+import type { OrderDoc, OrderItem } from '../models/index.js';
 import { AppError } from '../utils/appError.js';
 import { generateOrderNumber } from '../utils/crypto.js';
 import { paginate } from '../utils/pagination.js';
@@ -20,16 +29,35 @@ interface Actor {
   role: Role;
 }
 
-const ORDER_POPULATE = [
-  { path: 'customer', select: 'name username phone' },
-  { path: 'seller', select: 'name username seller.companyName' },
-];
+async function attachOrderUsers(orders: OrderDoc[]) {
+  if (orders.length === 0) return [];
 
-/** Uses the shipping address passed at checkout, or falls back to the customer's saved profile details. */
+  const [customersById, sellersById] = await Promise.all([
+    findUsersByIds(
+      orders.map((order) => order.customer),
+      { name: 1, username: 1, phone: 1 },
+    ),
+    findUsersByIds(
+      orders.map((order) => order.seller),
+      { name: 1, username: 1, 'seller.companyName': 1 },
+    ),
+  ]);
+
+  return orders.map((order) => ({
+    ...order,
+    customer: customersById.get(order.customer.toString()) ?? null,
+    seller: order.seller ? (sellersById.get(order.seller.toString()) ?? null) : undefined,
+  }));
+}
+
 async function resolveShippingAddress(customerId: string, override?: CheckoutInput['shipping']) {
   if (override) return override;
 
-  const user = await User.findById(customerId).select('phone address area').lean();
+  const user = await usersCollection().findOne(
+    { _id: toObjectId(customerId) },
+    { projection: { phone: 1, address: 1, area: 1 } },
+  );
+
   if (!user?.phone || !user.address || !user.area) {
     throw AppError.unprocessable(
       'Add your phone number, address and area (in your profile) or enter a delivery address to place an order',
@@ -41,12 +69,14 @@ async function resolveShippingAddress(customerId: string, override?: CheckoutInp
   return { phone: user.phone, address: user.address, area: user.area };
 }
 
-/** Generates a unique human-friendly order number, retrying up to 3 times on the rare chance of a clash. */
 async function generateUniqueOrderNumber(): Promise<string> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const candidate = generateOrderNumber();
-    const alreadyExists = await Order.exists({ orderNumber: candidate });
-    if (!alreadyExists) return candidate;
+    const existing = await ordersCollection().findOne(
+      { orderNumber: candidate },
+      { projection: { _id: 1 } },
+    );
+    if (!existing) return candidate;
   }
 
   throw new AppError(500, 'ORDER_NUMBER_FAILED', 'Could not generate an order number, please retry');
@@ -54,41 +84,53 @@ async function generateUniqueOrderNumber(): Promise<string> {
 
 
 export async function checkout(customerId: string, input: CheckoutInput) {
+  const customerObjectId = toObjectId(customerId);
   const shipping = await resolveShippingAddress(customerId, input.shipping);
 
-  const cart = await Cart.findOne({ customer: customerId }).lean();
+  const cart = await cartsCollection().findOne({ customer: customerObjectId });
   if (!cart || cart.items.length === 0) {
     throw AppError.badRequest('Your cart is empty', 'CART_EMPTY');
   }
 
-  const productIds = Array.from(new Set(cart.items.map((item) => String(item.product))));
-  const activeProducts = await Product.find({ _id: { $in: productIds }, isActive: true }).lean();
+  const productIds = Array.from(new Set(cart.items.map((item) => item.product.toString()))).map(
+    (id) => new ObjectId(id),
+  );
 
-  const approvedSellers = await User.find({
-    _id: { $in: activeProducts.map((product) => product.seller) },
-    isActive: true,
-    'seller.status': 'approved',
-  })
-    .select('_id')
-    .lean();
+  const activeProducts = await productsCollection()
+    .find({ _id: { $in: productIds }, isActive: true })
+    .toArray();
 
-  const approvedSellerIds = new Set(approvedSellers.map((seller) => String(seller._id)));
-  const productsById = new Map(activeProducts.map((product) => [String(product._id), product]));
+  const sellerIds = Array.from(new Set(activeProducts.map((product) => product.seller.toString()))).map(
+    (id) => new ObjectId(id),
+  );
+
+  const approvedSellers = await usersCollection()
+    .find(
+      { _id: { $in: sellerIds }, isActive: true, 'seller.status': 'approved' },
+      { projection: { _id: 1 } },
+    )
+    .toArray();
+
+  const approvedSellerIds = new Set(approvedSellers.map((seller) => seller._id.toString()));
+  const productsById = new Map(activeProducts.map((product) => [product._id.toString(), product]));
 
   const unavailableItems: { itemId: string; reason: string }[] = [];
-  const itemsGroupedBySeller = new Map<string, IOrderItem[]>();
+  const itemsGroupedBySeller = new Map<string, OrderItem[]>();
 
   for (const cartItem of cart.items) {
-    const product = productsById.get(String(cartItem.product));
+    const product = productsById.get(cartItem.product.toString());
 
-    if (!product || !approvedSellerIds.has(String(product.seller))) {
-      unavailableItems.push({ itemId: String(cartItem._id), reason: 'This product is no longer available' });
+    if (!product || !approvedSellerIds.has(product.seller.toString())) {
+      unavailableItems.push({
+        itemId: cartItem._id.toString(),
+        reason: 'This product is no longer available',
+      });
       continue;
     }
 
     if (!product.sizes.includes(cartItem.size)) {
       unavailableItems.push({
-        itemId: String(cartItem._id),
+        itemId: cartItem._id.toString(),
         reason: `Size ${cartItem.size} is no longer offered`,
       });
       continue;
@@ -96,26 +138,26 @@ export async function checkout(customerId: string, input: CheckoutInput) {
 
     if (cartItem.color && !product.colors.includes(cartItem.color)) {
       unavailableItems.push({
-        itemId: String(cartItem._id),
+        itemId: cartItem._id.toString(),
         reason: `Color ${cartItem.color} is no longer offered`,
       });
       continue;
     }
 
-    const orderLine: IOrderItem = {
+    const orderLine: OrderItem = {
       product: product._id,
       name: product.name,
       image: product.image.url,
       unitPrice: product.price,
       quantity: cartItem.quantity,
       size: cartItem.size,
-      color: cartItem.color,
+      ...(cartItem.color ? { color: cartItem.color } : {}),
     };
 
-    const sellerKey = String(product.seller);
-    const currentSellerItems = itemsGroupedBySeller.get(sellerKey) ?? [];
-    currentSellerItems.push(orderLine);
-    itemsGroupedBySeller.set(sellerKey, currentSellerItems);
+    const sellerKey = product.seller.toString();
+    const sellerItems = itemsGroupedBySeller.get(sellerKey) ?? [];
+    sellerItems.push(orderLine);
+    itemsGroupedBySeller.set(sellerKey, sellerItems);
   }
 
   if (unavailableItems.length > 0) {
@@ -127,46 +169,59 @@ export async function checkout(customerId: string, input: CheckoutInput) {
   }
 
   const now = new Date();
-  const orderDocs: Partial<IOrder>[] = [];
+  const orderDocs: OrderDoc[] = [];
 
   for (const [sellerId, items] of itemsGroupedBySeller) {
     const totalPrice = items.reduce((sum, item) => sum + lineTotal(item.unitPrice, item.quantity), 0);
     orderDocs.push({
+      _id: new ObjectId(),
       orderNumber: await generateUniqueOrderNumber(),
       kind: 'shop',
-      customer: new Types.ObjectId(customerId),
-      seller: new Types.ObjectId(sellerId),
+      customer: customerObjectId,
+      seller: new ObjectId(sellerId),
       items,
       totalPrice,
       status: 'pending',
       paymentMethod: 'cod',
       shipping,
-      note: input.note,
-      statusHistory: [{ status: 'pending', at: now, by: new Types.ObjectId(customerId) }],
+      ...(input.note ? { note: input.note } : {}),
+      statusHistory: [{ status: 'pending', at: now, by: customerObjectId }],
+      createdAt: now,
+      updatedAt: now,
     });
   }
 
   return withTransaction(async (session) => {
-    const createdOrders = await Order.create(orderDocs, { session, ordered: true });
-    await Cart.updateOne({ customer: customerId }, { $set: { items: [] } }, { session });
-    return createdOrders.map((order) => order.toObject());
+    await ordersCollection().insertMany(orderDocs, { session, ordered: true });
+    await cartsCollection().updateOne(
+      { customer: customerObjectId },
+      { $set: { items: [], updatedAt: now } },
+      { session },
+    );
+    return orderDocs;
   });
 }
 
-
 export async function createCustomOrder(customerId: string, input: CustomOrderInput) {
-  const design = await Design.findOne({ _id: input.designId, customer: customerId }).lean();
+  const customerObjectId = toObjectId(customerId);
+  const design = await designsCollection().findOne({
+    _id: toObjectId(input.designId),
+    customer: customerObjectId,
+  });
+
   if (!design) {
     throw AppError.notFound('Design not found');
   }
 
   const shipping = await resolveShippingAddress(customerId, input.shipping);
   const unitPrice = unitPriceForDesign(design.color, design.layers.length);
+  const now = new Date();
 
-  const order = await Order.create({
+  const newOrder: OrderDoc = {
+    _id: new ObjectId(),
     orderNumber: await generateUniqueOrderNumber(),
     kind: 'custom',
-    customer: customerId,
+    customer: customerObjectId,
     items: [
       {
         name: 'Custom T-shirt',
@@ -177,22 +232,29 @@ export async function createCustomOrder(customerId: string, input: CustomOrderIn
       },
     ],
     design: design._id,
-    designSnapshot: { color: design.color, size: design.size, layers: design.layers },
+    designSnapshot: {
+      color: design.color,
+      size: design.size,
+      layers: design.layers,
+    },
     totalPrice: lineTotal(unitPrice, input.quantity),
     status: 'pending',
     paymentMethod: 'cod',
     shipping,
-    note: input.note,
-    statusHistory: [{ status: 'pending', at: new Date(), by: customerId }],
-  });
+    ...(input.note ? { note: input.note } : {}),
+    statusHistory: [{ status: 'pending', at: now, by: customerObjectId }],
+    createdAt: now,
+    updatedAt: now,
+  };
 
-  return order.toObject();
+  await ordersCollection().insertOne(newOrder);
+  return newOrder;
 }
 
-/** Restricts order queries to the rows this user role is allowed to see. */
-function buildOrderScopeFilter(actor: Actor): FilterQuery<IOrder> {
-  if (actor.role === 'customer') return { customer: new Types.ObjectId(actor.userId) };
-  if (actor.role === 'seller') return { seller: new Types.ObjectId(actor.userId) };
+/** Restricts order queries to only the rows the current role is allowed to see. */
+function buildOrderScopeFilter(actor: Actor): Filter<OrderDoc> {
+  if (actor.role === 'customer') return { customer: toObjectId(actor.userId) };
+  if (actor.role === 'seller') return { seller: toObjectId(actor.userId) };
   return {};
 }
 
@@ -206,28 +268,37 @@ export async function listOrders(actor: Actor, query: ListOrdersQuery) {
     filter.$or = [{ orderNumber: searchRegex }, { 'items.name': searchRegex }];
   }
 
-  return paginate(Order, filter, {
+  const { items: rawOrders, meta } = await paginate(ordersCollection(), filter, {
     page: query.page,
     limit: query.limit,
-    populate: ORDER_POPULATE,
   });
+
+  const items = await attachOrderUsers(rawOrders);
+  return { items, meta };
 }
 
 export async function getOrder(actor: Actor, orderId: string) {
-  const order = await Order.findOne({ _id: orderId, ...buildOrderScopeFilter(actor) })
-    .populate(ORDER_POPULATE)
-    .lean();
+  const order = await ordersCollection().findOne({
+    _id: toObjectId(orderId),
+    ...buildOrderScopeFilter(actor),
+  });
 
   if (!order) {
     throw AppError.notFound('Order not found');
   }
 
-  return order;
+  const [populatedOrder] = await attachOrderUsers([order]);
+  return populatedOrder;
 }
 
 export async function updateOrderStatus(actor: Actor, orderId: string, input: UpdateOrderStatusInput) {
-  const order = await Order.findById(orderId).select('customer seller kind status').lean();
-  if (!order) {
+  const orderObjectId = toObjectId(orderId);
+  const existingOrder = await ordersCollection().findOne(
+    { _id: orderObjectId },
+    { projection: { customer: 1, seller: 1, kind: 1, status: 1 } },
+  );
+
+  if (!existingOrder) {
     throw AppError.notFound('Order not found');
   }
 
@@ -235,36 +306,43 @@ export async function updateOrderStatus(actor: Actor, orderId: string, input: Up
     actorRole: actor.role,
     actorId: actor.userId,
     order: {
-      customer: String(order.customer),
-      seller: order.seller ? String(order.seller) : undefined,
-      kind: order.kind,
-      status: order.status,
+      customer: existingOrder.customer.toString(),
+      seller: existingOrder.seller?.toString(),
+      kind: existingOrder.kind,
+      status: existingOrder.status,
     },
     next: input.status,
     reason: input.reason,
   });
 
   const now = new Date();
-  const fieldsToUpdate: Record<string, unknown> = { status: input.status };
+  const fieldsToUpdate: Partial<OrderDoc> = {
+    status: input.status,
+    updatedAt: now,
+  };
+
   if (input.status === 'confirmed') fieldsToUpdate.confirmedAt = now;
   if (input.status === 'delivered') fieldsToUpdate.deliveredAt = now;
   if (input.status === 'cancelled') {
     fieldsToUpdate.cancelReason = input.reason ?? 'Cancelled by customer';
   }
 
-  // Compare-and-set on the previous status prevents race conditions when two users update at the same time.
-  const updatedOrder = await Order.findOneAndUpdate(
-    { _id: orderId, status: order.status },
+  // Compare-and-set on the previous status prevents race conditions when two users update at once.
+  const updatedOrder = await ordersCollection().findOneAndUpdate(
+    { _id: orderObjectId, status: existingOrder.status },
     {
       $set: fieldsToUpdate,
       $push: {
-        statusHistory: { status: input.status, at: now, by: actor.userId, note: input.reason },
+        statusHistory: {
+          status: input.status,
+          at: now,
+          by: toObjectId(actor.userId),
+          ...(input.reason ? { note: input.reason } : {}),
+        },
       },
     },
-    { new: true },
-  )
-    .populate(ORDER_POPULATE)
-    .lean();
+    { returnDocument: 'after' },
+  );
 
   if (!updatedOrder) {
     throw AppError.conflict(
@@ -273,5 +351,6 @@ export async function updateOrderStatus(actor: Actor, orderId: string, input: Up
     );
   }
 
-  return updatedOrder;
+  const [populatedOrder] = await attachOrderUsers([updatedOrder]);
+  return populatedOrder;
 }

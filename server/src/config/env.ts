@@ -1,8 +1,10 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
 
+// Load values from server/.env into process.env when running locally.
 dotenv.config({ quiet: true });
 
+/** Treat empty strings in `.env` (like `GOOGLE_CLIENT_ID=`) as `undefined`. */
 const optionalNonEmpty = z.preprocess(
   (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
   z.string().trim().min(1).optional(),
@@ -19,6 +21,7 @@ const envSchema = z
       .transform((value) => (value === undefined ? undefined : value === 'true')),
     CLIENT_URL: z.string().default('http://localhost:3000'),
 
+    // Better Auth core settings
     BETTER_AUTH_SECRET: z
       .string()
       .min(32, 'BETTER_AUTH_SECRET must be at least 32 characters long'),
@@ -27,12 +30,15 @@ const envSchema = z
     COOKIE_DOMAIN: optionalNonEmpty,
     TRUST_PROXY: z.coerce.number().int().min(0).default(1),
 
+    // Google OAuth (both are needed to enable "Continue with Google")
     GOOGLE_CLIENT_ID: optionalNonEmpty,
     GOOGLE_CLIENT_SECRET: optionalNonEmpty,
 
+    // File uploads
     CLOUDINARY_URL: optionalNonEmpty,
     MAX_UPLOAD_MB: z.coerce.number().min(0.1).max(4.4).default(4),
 
+    // Used only by `npm run seed:admin`
     ADMIN_USERNAME: optionalNonEmpty,
     ADMIN_EMAIL: optionalNonEmpty,
     ADMIN_PASSWORD: optionalNonEmpty,

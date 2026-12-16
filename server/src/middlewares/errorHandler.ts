@@ -1,6 +1,6 @@
 import { APIError as BetterAuthError } from 'better-auth/api';
 import type { ErrorRequestHandler, RequestHandler } from 'express';
-import mongoose from 'mongoose';
+import { BSON, MongoNetworkError, MongoServerError, MongoServerSelectionError } from 'mongodb';
 import multer from 'multer';
 import { ZodError } from 'zod';
 import { isProd } from '../config/env.js';
@@ -35,35 +35,16 @@ export function normalizeError(err: unknown): AppError {
     return AppError.unprocessable('Validation failed', 'VALIDATION_ERROR', details);
   }
 
-  if (err instanceof mongoose.Error.ValidationError) {
-    const details = Object.values(err.errors).map((fieldError) => ({
-      field: fieldError.path,
-      message: fieldError.message,
-    }));
-    return AppError.unprocessable('Validation failed', 'VALIDATION_ERROR', details);
+  if (err instanceof BSON.BSONError) {
+    return AppError.badRequest('Invalid id format', 'INVALID_ID');
   }
 
-  if (err instanceof mongoose.Error.CastError) {
-    return AppError.badRequest(`Invalid value for "${err.path}"`, 'INVALID_ID');
-  }
-
-  const anyErr = err as {
-    name?: string;
-    code?: number;
-    keyPattern?: Record<string, unknown>;
-    type?: string;
-  };
-
-  if (anyErr?.code === 11000) {
-    const field = Object.keys(anyErr.keyPattern ?? {})[0] ?? 'field';
+  if (err instanceof MongoServerError && err.code === 11000) {
+    const field = Object.keys(err.keyPattern ?? {})[0] ?? 'field';
     return AppError.conflict(`That ${field} is already in use`, 'DUPLICATE_KEY', { field });
   }
 
-  if (
-    anyErr?.name === 'MongoServerSelectionError' ||
-    anyErr?.name === 'MongoNetworkError' ||
-    anyErr?.name === 'MongooseServerSelectionError'
-  ) {
+  if (err instanceof MongoServerSelectionError || err instanceof MongoNetworkError) {
     return new AppError(503, 'DB_UNAVAILABLE', 'Database is temporarily unavailable');
   }
 
@@ -74,11 +55,11 @@ export function normalizeError(err: unknown): AppError {
     return AppError.badRequest(`Upload error: ${err.message}`, 'UPLOAD_ERROR');
   }
 
-  if (anyErr?.type === 'entity.too.large') {
+  const bodyParserErr = err as { type?: string };
+  if (bodyParserErr?.type === 'entity.too.large') {
     return new AppError(413, 'PAYLOAD_TOO_LARGE', 'Request body is too large');
   }
-
-  if (anyErr?.type === 'entity.parse.failed') {
+  if (bodyParserErr?.type === 'entity.parse.failed') {
     return AppError.badRequest('Malformed JSON body', 'MALFORMED_JSON');
   }
 

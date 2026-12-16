@@ -3,6 +3,7 @@ import { LIMITS } from '../config/constants.js';
 /** Single source of truth for custom T-shirt pricing (BDT). The client reads this via GET /api/meta. */
 export const PRICING = {
   currency: 'BDT',
+  /** White and black shirts are cheaper than dyed ones. */
   basePrice: { plain: 100, dyed: 200 },
   plainColors: ['#ffffff', '#000000'],
   perLayer: 150,

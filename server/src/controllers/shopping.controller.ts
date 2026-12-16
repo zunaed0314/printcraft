@@ -1,9 +1,10 @@
+import type { Request, Response } from 'express';
 import { getAuth } from '../middlewares/authenticate.js';
+import { getValidatedQuery } from '../middlewares/validate.js';
 import * as cartService from '../services/cart.service.js';
 import * as designService from '../services/design.service.js';
 import * as orderService from '../services/order.service.js';
 import { AppError } from '../utils/appError.js';
-import { asyncHandler } from '../utils/asyncHandler.js';
 import { sendNoContent, sendSuccess } from '../utils/response.js';
 import type { AddCartItemInput, UpdateCartItemInput } from '../validators/cart.validators.js';
 import type { DesignBodyInput } from '../validators/design.validators.js';
@@ -14,90 +15,128 @@ import type {
   UpdateOrderStatusInput,
 } from '../validators/order.validators.js';
 
-/* ----------------------------------- cart ----------------------------------- */
+/* ---------------------------------- Cart ---------------------------------- */
 
-export const getCart = asyncHandler(async (req, res) => {
-  sendSuccess(res, await cartService.getCart(getAuth(req).userId));
-});
+export async function getCart(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const cart = await cartService.getCart(userId);
+  sendSuccess(res, cart);
+}
 
-export const addCartItem = asyncHandler(async (req, res) => {
-  sendSuccess(res, await cartService.addItem(getAuth(req).userId, req.body as AddCartItemInput), { status: 201 });
-});
+export async function addCartItem(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const input = req.body as AddCartItemInput;
+  const cart = await cartService.addItem(userId, input);
+  sendSuccess(res, cart, { status: 201 });
+}
 
-export const updateCartItem = asyncHandler(async (req, res) => {
+export async function updateCartItem(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const itemId = req.params.itemId as string;
   const { quantity } = req.body as UpdateCartItemInput;
-  sendSuccess(res, await cartService.updateItemQuantity(getAuth(req).userId, req.params.itemId as string, quantity));
-});
 
-export const removeCartItem = asyncHandler(async (req, res) => {
-  sendSuccess(res, await cartService.removeItem(getAuth(req).userId, req.params.itemId as string));
-});
+  const cart = await cartService.updateItemQuantity(userId, itemId, quantity);
+  sendSuccess(res, cart);
+}
 
-export const clearCart = asyncHandler(async (req, res) => {
-  sendSuccess(res, await cartService.clearCart(getAuth(req).userId));
-});
+export async function removeCartItem(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const itemId = req.params.itemId as string;
 
-/* ---------------------------------- designs ---------------------------------- */
+  const cart = await cartService.removeItem(userId, itemId);
+  sendSuccess(res, cart);
+}
 
-export const uploadDesignAsset = asyncHandler(async (req, res) => {
-  if (!req.file) throw AppError.unprocessable('Image file is required', 'FILE_REQUIRED');
-  sendSuccess(res, await designService.uploadDesignAsset(req.file), { status: 201 });
-});
+export async function clearCart(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const cart = await cartService.clearCart(userId);
+  sendSuccess(res, cart);
+}
 
-export const createDesign = asyncHandler(async (req, res) => {
-  sendSuccess(res, await designService.createDesign(getAuth(req).userId, req.body as DesignBodyInput), { status: 201 });
-});
+/* --------------------------------- Designs -------------------------------- */
 
-export const listDesigns = asyncHandler(async (req, res) => {
-  const { page, limit } = req.query as unknown as { page: number; limit: number };
-  const { items, meta } = await designService.listDesigns(getAuth(req).userId, page, limit);
+export async function uploadDesignAsset(req: Request, res: Response): Promise<void> {
+  if (!req.file) {
+    throw AppError.unprocessable('Image file is required', 'FILE_REQUIRED');
+  }
+
+  const asset = await designService.uploadDesignAsset(req.file);
+  sendSuccess(res, asset, { status: 201 });
+}
+
+export async function createDesign(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const input = req.body as DesignBodyInput;
+  const design = await designService.createDesign(userId, input);
+  sendSuccess(res, design, { status: 201 });
+}
+
+export async function listDesigns(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const { page, limit } = getValidatedQuery<{ page: number; limit: number }>(req);
+  const { items, meta } = await designService.listDesigns(userId, page, limit);
   sendSuccess(res, items, { meta });
-});
+}
 
-export const getDesign = asyncHandler(async (req, res) => {
+export async function getDesign(req: Request, res: Response): Promise<void> {
   const { userId, role } = getAuth(req);
-  sendSuccess(res, await designService.getDesign(req.params.id as string, { userId, role }));
-});
+  const designId = req.params.id as string;
+  const design = await designService.getDesign(designId, { userId, role });
+  sendSuccess(res, design);
+}
 
-export const updateDesign = asyncHandler(async (req, res) => {
-  sendSuccess(
-    res,
-    await designService.updateDesign(req.params.id as string, getAuth(req).userId, req.body as DesignBodyInput),
-  );
-});
+export async function updateDesign(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const designId = req.params.id as string;
+  const input = req.body as DesignBodyInput;
 
-export const deleteDesign = asyncHandler(async (req, res) => {
-  await designService.deleteDesign(req.params.id as string, getAuth(req).userId);
+  const updatedDesign = await designService.updateDesign(designId, userId, input);
+  sendSuccess(res, updatedDesign);
+}
+
+export async function deleteDesign(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const designId = req.params.id as string;
+
+  await designService.deleteDesign(designId, userId);
   sendNoContent(res);
-});
+}
 
-/* ----------------------------------- orders ----------------------------------- */
+/* --------------------------------- Orders --------------------------------- */
 
-export const checkout = asyncHandler(async (req, res) => {
-  sendSuccess(res, await orderService.checkout(getAuth(req).userId, req.body as CheckoutInput), { status: 201 });
-});
+export async function checkout(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const input = req.body as CheckoutInput;
+  const orders = await orderService.checkout(userId, input);
+  sendSuccess(res, orders, { status: 201 });
+}
 
-export const createCustomOrder = asyncHandler(async (req, res) => {
-  sendSuccess(res, await orderService.createCustomOrder(getAuth(req).userId, req.body as CustomOrderInput), {
-    status: 201,
-  });
-});
+export async function createCustomOrder(req: Request, res: Response): Promise<void> {
+  const { userId } = getAuth(req);
+  const input = req.body as CustomOrderInput;
+  const order = await orderService.createCustomOrder(userId, input);
+  sendSuccess(res, order, { status: 201 });
+}
 
-export const listOrders = asyncHandler(async (req, res) => {
+export async function listOrders(req: Request, res: Response): Promise<void> {
   const { userId, role } = getAuth(req);
-  const { items, meta } = await orderService.listOrders({ userId, role }, req.query as unknown as ListOrdersQuery);
+  const query = getValidatedQuery<ListOrdersQuery>(req);
+  const { items, meta } = await orderService.listOrders({ userId, role }, query);
   sendSuccess(res, items, { meta });
-});
+}
 
-export const getOrder = asyncHandler(async (req, res) => {
+export async function getOrder(req: Request, res: Response): Promise<void> {
   const { userId, role } = getAuth(req);
-  sendSuccess(res, await orderService.getOrder({ userId, role }, req.params.id as string));
-});
+  const orderId = req.params.id as string;
+  const order = await orderService.getOrder({ userId, role }, orderId);
+  sendSuccess(res, order);
+}
 
-export const updateOrderStatus = asyncHandler(async (req, res) => {
+export async function updateOrderStatus(req: Request, res: Response): Promise<void> {
   const { userId, role } = getAuth(req);
-  sendSuccess(
-    res,
-    await orderService.updateOrderStatus({ userId, role }, req.params.id as string, req.body as UpdateOrderStatusInput),
-  );
-});
+  const orderId = req.params.id as string;
+  const input = req.body as UpdateOrderStatusInput;
+
+  const updatedOrder = await orderService.updateOrderStatus({ userId, role }, orderId, input);
+  sendSuccess(res, updatedOrder);
+}

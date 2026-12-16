@@ -1,6 +1,7 @@
 import type { OrderKind, OrderStatus, Role } from '../config/constants.js';
 import { AppError } from '../utils/appError.js';
 
+/** The order life-cycle. Terminal states (delivered / cancelled) can never change again. */
 export const TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   pending: ['confirmed', 'cancelled'],
   confirmed: ['delivered', 'cancelled'],

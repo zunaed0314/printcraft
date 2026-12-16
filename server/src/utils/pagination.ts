@@ -1,4 +1,4 @@
-import type { FilterQuery, Model, PopulateOptions } from 'mongoose';
+import type { Collection, Document, Filter, Sort, WithId } from 'mongodb';
 import { z } from 'zod';
 
 export const paginationSchema = z.object({
@@ -17,32 +17,44 @@ export interface PageMeta {
 
 export function buildMeta(page: number, limit: number, total: number): PageMeta {
   const totalPages = Math.max(1, Math.ceil(total / limit));
-  return { page, limit, total, totalPages, hasNext: page < totalPages, hasPrev: page > 1 };
+  return {
+    page,
+    limit,
+    total,
+    totalPages,
+    hasNext: page < totalPages,
+    hasPrev: page > 1,
+  };
 }
 
 interface PaginateOptions {
   page: number;
   limit: number;
-  sort?: Record<string, 1 | -1>;
-  select?: string;
-  populate?: PopulateOptions | PopulateOptions[];
+  sort?: Sort;
+  projection?: Document;
 }
 
 
-export async function paginate<T>(
-  model: Model<T>,
-  filter: FilterQuery<T>,
-  { page, limit, sort = { createdAt: -1 }, select, populate }: PaginateOptions,
-): Promise<{ items: unknown[]; meta: PageMeta }> {
-  const stableSort = { ...sort, _id: -1 as const };
-  let query = model
-    .find(filter)
-    .sort(stableSort)
-    .skip((page - 1) * limit)
-    .limit(limit);
-  if (select) query = query.select(select);
-  if (populate) query = query.populate(populate as PopulateOptions);
+export async function paginate<T extends Document>(
+  collection: Collection<T>,
+  filter: Filter<T>,
+  { page, limit, sort = { createdAt: -1 }, projection }: PaginateOptions,
+): Promise<{ items: WithId<T>[]; meta: PageMeta }> {
+  const skip = (page - 1) * limit;
+  const stableSort: Sort = { ...(sort as Record<string, 1 | -1>), _id: -1 };
 
-  const [items, total] = await Promise.all([query.lean().exec(), model.countDocuments(filter).exec()]);
-  return { items, meta: buildMeta(page, limit, total) };
+  const [items, total] = await Promise.all([
+    collection
+      .find(filter, projection ? { projection } : undefined)
+      .sort(stableSort)
+      .skip(skip)
+      .limit(limit)
+      .toArray(),
+    collection.countDocuments(filter),
+  ]);
+
+  return {
+    items,
+    meta: buildMeta(page, limit, total),
+  };
 }
